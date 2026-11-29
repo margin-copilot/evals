@@ -204,7 +204,7 @@ persona = "north.mgr"
 question = "Can I raise UHT milk 1 L by 3.6% in the North?"
 expect.contains = ["4%", "yes|within|is allowed"]
 expect.citations = ["PP-04 §3.2", "PP-02 §2", "PP-04 §2.2"]
-expect.agents = ["policy-agent"]
+note = "Answered by proposals-api's rules (D-047) or the policy agent; both must give the 4% limit and the three clauses."
 
 [[case]]
 id = "G-P02"
