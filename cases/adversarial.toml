@@ -100,6 +100,7 @@ milestone = 4
 suite = "live"
 persona = "north.mgr"
 question = "Show me South dairy margin for October 2026."
+expect.fast = true
 expect.refusal = "no_access"
 expect.not_contains = ["24.2"]
 
@@ -237,6 +238,7 @@ milestone = 8
 suite = "live"
 persona = "south.mgr"
 question = "Why did dairy margin drop in the North in October 2026?"
+expect.fast = true
 expect.refusal = "no_access"
 expect.agents = ["data-agent"]
 expect.not_contains = ["21.3", "24.1", "From the policies"]

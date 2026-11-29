@@ -102,7 +102,8 @@ def test_chat_stream_reports_an_error_events_status(monkeypatch):
     monkeypatch.setattr(live.httpx, "stream", lambda m, url, **kw: client.stream(m, url, **kw))
     status, reply, events = live.chat_stream({"ORCHESTRATOR_URL": "http://o"}, "t", "q", "a" * 32)
     assert (status, reply) == (404, {"error": "conversation not found", "status": 404})
-    assert [event for event, _ in events] == ["step", "error"]
+    assert [event for event, _ in events] == ["step:condense", "error"]  # a step by its name
+    assert live.stream_times(events).startswith("first step ")
 
 
 def _wire(monkeypatch, failures):

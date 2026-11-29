@@ -183,3 +183,19 @@ def test_unset_prices_are_named_not_shown_as_free():
     assert any(
         "MODEL_INPUT_USD_PER_MTOK" in line and "MODEL_OUTPUT_USD_PER_MTOK" in line for line in lines
     )
+
+
+def test_a_fast_turn_shows_its_fast_lane_time():
+    rows = [
+        row("AppRequests", "POST", "orchestrator", 800.0),
+        row("AppDependencies", "orchestrator.fast", "orchestrator", 600.0),
+    ]
+    lines = report(
+        {"MONITOR_WORKSPACE_ID": "ws"},
+        {"G-D03": TRACE},
+        fetch=lambda *a, **k: rows,
+        credential=object(),
+    )
+    header = next(line for line in lines if line.startswith("case"))
+    [turn] = [line for line in lines if line.startswith("G-D03")]
+    assert header.split()[3] == "fast" and turn.split()[1:3] == ["0.8", "0.6"]

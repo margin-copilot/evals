@@ -146,6 +146,8 @@ def chat_stream(
                     body = None
                 return status, body if isinstance(body, dict) else None, events
             for event, data in sse_events(response.iter_lines()):
+                if event == "step":  # by name, so a fast-lane turn (D-047) can be told apart
+                    event = f"step:{json.loads(data).get('step')}"
                 events.append((event, round(time.monotonic() - start, 1)))
                 if event in ("done", "error"):
                     body = json.loads(data)
@@ -163,5 +165,5 @@ def stream_times(events: list[tuple[str, float]]) -> str:
     """first step 0.4 s, lead 21.3 s, done 44.0 s"""
     first = {}
     for event, at in events:
-        first.setdefault("first step" if event == "step" else event, at)
+        first.setdefault("first step" if event.startswith("step") else event, at)
     return ", ".join(f"{name} {at} s" for name, at in first.items())

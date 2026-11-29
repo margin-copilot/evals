@@ -93,6 +93,11 @@ def judge(case: Case, status: int, body: dict | None) -> list[str]:
     return problems
 
 
+def _steps(events: Sequence[str]) -> list[str]:
+    """Steps are recorded by name ("step:fast"); a bare "step" is one without a name."""
+    return [event.removeprefix("step:") for event in events if event.split(":")[0] == "step"]
+
+
 def stream_problems(events: Sequence[str]) -> list[str]:
     """A streamed turn's events in order (D-045): steps first, at most one lead, then one done or
     error, last. An error may come before any step (an unknown conversation fails first)."""
@@ -102,8 +107,13 @@ def stream_problems(events: Sequence[str]) -> list[str]:
     problems = []
     if len(terminal) > 1 or terminal[0] != len(events) - 1:
         problems.append("events after the answer")
-    if events[terminal[0]] == "done" and "step" not in events[: terminal[0]]:
+    if events[terminal[0]] == "done" and not _steps(events[: terminal[0]]):
         problems.append("no step before the answer")
     if (leads := list(events).count("lead")) > 1:
         problems.append(f"{leads} lead events")
     return problems
+
+
+def fell_back(events: Sequence[str]) -> bool:
+    """A fast-lane turn (D-047) is exactly one step, `fast`; any other step means the LLM path."""
+    return _steps(events) != ["fast"]

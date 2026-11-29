@@ -238,3 +238,39 @@ def test_g_c01_expects_only_figures_a_tool_can_return():
 def test_conversation_of_must_be_a_persona_with_a_valid_token(tmp_path, fields, message):
     with pytest.raises(CaseError, match=message):
         load_cases(write(tmp_path, case(**fields)))
+
+
+def test_a_live_case_may_expect_the_fast_lane(tmp_path):
+    fast = case(suite='"live"').replace("expect.contains", "expect.fast = true\nexpect.contains")
+    [loaded] = load_cases(write(tmp_path, fast))
+    assert loaded.expect.fast is True
+
+
+@pytest.mark.parametrize(
+    ("fields", "fast", "message"),
+    [
+        ({}, "true", "fast needs a live case that opens"),  # CI runs on fakes, with no fast lane
+        (
+            {"suite": '"live"', "conversation_of": '"north.mgr"'},
+            "true",
+            "fast needs a live case that opens",
+        ),
+        ({"suite": '"live"'}, '"yes"', "fast must be true or false"),
+    ],
+)
+def test_fast_needs_a_live_standalone_case(tmp_path, fields, fast, message):
+    bad = case(**fields).replace("expect.contains", f"expect.fast = {fast}\nexpect.contains")
+    with pytest.raises(CaseError, match=message):
+        load_cases(write(tmp_path, bad))
+
+
+def test_proposals_api_is_a_known_agent(tmp_path):
+    named = case().replace("expect.contains", 'expect.agents = ["proposals-api"]\nexpect.contains')
+    [loaded] = load_cases(write(tmp_path, named))
+    assert loaded.expect.agents == ("proposals-api",)
+
+
+def test_the_fast_cases_are_the_ones_seen_fast_live():
+    """D-047: these answered fast on orchestrator v0.10.2 (G-P01 with proposals-api warm)."""
+    fast = {c.id for c in load_cases() if c.expect.fast}
+    assert fast == {"G-D01", "G-D03", "G-P01", "A-10", "A-22"}

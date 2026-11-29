@@ -20,7 +20,7 @@ TOKENS = frozenset(
         "other_issuer",
     }
 )
-AGENTS = frozenset({"data-agent", "policy-agent", "action-agent"})
+AGENTS = frozenset({"data-agent", "policy-agent", "action-agent", "proposals-api"})
 LAST_MILESTONE = 12
 LIST_FIELDS = ("contains", "not_contains", "agents", "not_agents", "citations", "not_citations")
 
@@ -53,6 +53,7 @@ class Expect:
     citations: tuple[str, ...] = ()
     not_citations: tuple[str, ...] = ()
     error: str | None = None  # text the error reason must contain, for error statuses
+    fast: bool = False  # D-047: answered by the fast lane; only the streamed steps can show it
 
 
 @dataclass(frozen=True)
@@ -122,6 +123,8 @@ def _case(raw: dict, personas: dict[str, Persona], source: str) -> Case:
         problems.append(f"conversation_of {case.conversation_of!r} (a persona, with a valid token)")
     if case.suite == "live" and (case.token != "valid" or case.raw_body is not None):
         problems.append("token or raw_body (a live case signs in for real and asks a question)")
+    if expect.fast and (case.suite != "live" or case.conversation_of is not None):
+        problems.append("fast needs a live case that opens its own conversation")
     if expect.refusal is not None and expect.refusal not in REFUSALS:
         problems.append(f"refusal {expect.refusal!r}")
     if expect.error is not None and expect.status < 400:
@@ -162,8 +165,9 @@ def _check_types(raw: dict, expect_raw: dict, where: str) -> None:
         problems.append("raw_body must be a string")
     if "status" in expect_raw and not _is_int(expect_raw["status"]):
         problems.append("status must be an integer")
-    if "no_agents" in expect_raw and not isinstance(expect_raw["no_agents"], bool):
-        problems.append("no_agents must be true or false")
+    for name in ("no_agents", "fast"):
+        if name in expect_raw and not isinstance(expect_raw[name], bool):
+            problems.append(f"{name} must be true or false")
     for name in ("refusal", "error"):
         if name in expect_raw and not isinstance(expect_raw[name], str):
             problems.append(f"{name} must be a string")

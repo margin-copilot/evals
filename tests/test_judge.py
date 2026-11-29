@@ -1,7 +1,14 @@
 import pytest
 
 from margin_evals.cases import Case, Expect
-from margin_evals.judge import CaseFailed, SystemFault, judge, stream_problems, verdict
+from margin_evals.judge import (
+    CaseFailed,
+    SystemFault,
+    fell_back,
+    judge,
+    stream_problems,
+    verdict,
+)
 
 
 def case(**expect):
@@ -175,3 +182,14 @@ def test_a_stream_without_done_or_error_is_a_problem():
 
 def test_two_leads_are_a_problem():
     assert stream_problems(["step", "lead", "lead", "done"]) == ["2 lead events"]
+
+
+def test_named_steps_count_as_steps():
+    assert stream_problems(["step:fast", "done"]) == []
+    assert stream_problems(["step:route", "step:data-agent", "lead", "step:compose", "done"]) == []
+
+
+def test_a_fast_turn_is_one_fast_step():
+    assert fell_back(["step:fast", "done"]) is False
+    assert fell_back(["step:fast", "step:route", "step:data-agent", "lead", "done"]) is True
+    assert fell_back(["step:route", "step:data-agent", "done"]) is True

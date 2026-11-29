@@ -128,6 +128,7 @@ def fetch_rows(
 COLUMNS = (
     "case",
     "total s",
+    "fast",
     "route",
     "data",
     "policy",
@@ -138,8 +139,9 @@ COLUMNS = (
     "out",
     "$",
 )
-ROW = "{:8} {:>7} {:>6} {:>6} {:>6} {:>6} {:>7} {:>5} {:>7} {:>6} {:>8}"
+ROW = "{:8} {:>7} {:>5} {:>6} {:>6} {:>6} {:>6} {:>7} {:>5} {:>7} {:>6} {:>8}"
 STEPS = (
+    "orchestrator.fast",
     "orchestrator.route",
     "agent:data-agent",
     "agent:policy-agent",
