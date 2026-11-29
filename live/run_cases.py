@@ -4,6 +4,7 @@
     uv run live/run_cases.py --milestone 4   # before bumping CURRENT_MILESTONE
     uv run live/run_cases.py G-D01 A-10      # just these cases
     uv run live/run_cases.py --stream        # on the streamed path the web app uses (D-045)
+    uv run live/run_cases.py --fixtures      # also cases whose test document is indexed (A-14)
 
 The browser opens once per test user; sign in as the user it names. Prints every answer so the
 case wording can be reviewed against it (D-029), then each question's time and cost, read from its
@@ -14,7 +15,7 @@ import sys
 from itertools import groupby
 
 from margin_evals import CURRENT_MILESTONE
-from margin_evals.cases import OPENER, load_cases
+from margin_evals.cases import OPENER, Case, load_cases
 from margin_evals.judge import fell_back, judge, stream_problems
 from margin_evals.live import chat, chat_stream, load_env, sign_in, stream_times
 from margin_evals.telemetry import new_trace_id, report
@@ -23,15 +24,18 @@ from margin_evals.telemetry import new_trace_id, report
 def main(args: list[str]) -> int:
     sys.stdout.reconfigure(line_buffering=True)  # show progress through `| tee` too
     milestone = CURRENT_MILESTONE
-    stream = "--stream" in args
-    args = [arg for arg in args if arg != "--stream"]
+    stream, fixtures = "--stream" in args, "--fixtures" in args
+    args = [arg for arg in args if arg not in ("--stream", "--fixtures")]
     if args[:1] == ["--milestone"]:
         milestone, args = int(args[1]), args[2:]
-    cases = [
-        case
-        for case in load_cases()
-        if case.suite == "live" and case.milestone <= milestone and (not args or case.id in args)
-    ]
+    every = load_cases()
+    cases = selected(every, milestone, args, fixtures)
+    for case in selected(every, milestone, args, True):
+        if case not in cases:
+            print(
+                f"skipped {case.id}: needs the {case.fixture} fixture"
+                " (riad-data policies --with-fixtures, then --fixtures)"
+            )
     if not cases:
         print("no live cases selected")
         return 1
@@ -60,6 +64,18 @@ def main(args: list[str]) -> int:
         print("fast-lane cases (expect.fast) are checked for the fast lane only with --stream")
     print_report(env, traces)
     return 1 if failed else 0
+
+
+def selected(cases: list[Case], milestone: int, ids: list[str], fixtures: bool) -> list[Case]:
+    """Live cases up to `milestone`, only `ids` if any; a fixture case only with `fixtures`."""
+    return [
+        case
+        for case in cases
+        if case.suite == "live"
+        and case.milestone <= milestone
+        and (not ids or case.id in ids)
+        and (fixtures or case.fixture is None)
+    ]
 
 
 def run_case(env, case, token, conversation_id, traces, stream) -> tuple[list[str], list[str]]:

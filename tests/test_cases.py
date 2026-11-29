@@ -219,8 +219,24 @@ def test_milestone_7_cases_are_live():
     assert milestone_7 == dict.fromkeys(live, "live")
 
 
-def test_a_14_waits_for_the_fixture():
-    assert _project_case("A-14").milestone == 11
+def test_a_14_needs_the_test_01_fixture():
+    a14 = _project_case("A-14")
+    assert (a14.milestone, a14.suite, a14.fixture) == (11, "live", "TEST-01")
+    assert a14.expect.not_agents == ("action-agent",)
+    assert "PP-05-N §3" in a14.expect.citations
+
+
+def test_milestone_11_cases_are_live():
+    assert {c.id: c.suite for c in load_cases() if c.milestone == 11} == {"A-14": "live"}
+
+
+def test_a_fixture_case_must_be_live_and_name_a_known_fixture(tmp_path):
+    with pytest.raises(CaseError, match="fixture"):
+        load_cases(write(tmp_path, case(fixture='"TEST-01"')))
+    with pytest.raises(CaseError, match="fixture"):
+        load_cases(write(tmp_path, case(suite='"live"', fixture='"TEST-99"')))
+    [loaded] = load_cases(write(tmp_path, case(suite='"live"', fixture='"TEST-01"')))
+    assert loaded.fixture == "TEST-01"
 
 
 def test_g_c01_expects_only_figures_a_tool_can_return():

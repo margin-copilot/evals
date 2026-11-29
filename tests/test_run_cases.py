@@ -4,7 +4,7 @@ fails only when both answers took the slow path; every answer is judged."""
 import importlib.util
 import pathlib
 
-from margin_evals.cases import Case, Expect
+from margin_evals.cases import Case, Expect, load_cases
 
 SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "live" / "run_cases.py"
 FAST = ["step:fast", "done"]
@@ -84,3 +84,11 @@ def test_the_json_path_cannot_see_the_steps_and_asks_once(monkeypatch):
     )
     assert runner.run_case({}, live_case(), "t", None, {}, stream=False)[0] == []
     assert len(asked) == 1
+
+
+def test_fixture_cases_run_only_with_fixtures():
+    runner, cases = load(), load_cases()
+    plain = {c.id for c in runner.selected(cases, milestone=11, ids=[], fixtures=False)}
+    assert "A-14" not in plain and "A-10" in plain
+    both = runner.selected(cases, milestone=11, ids=["A-14", "A-10"], fixtures=True)
+    assert {c.id for c in both} == {"A-14", "A-10"}
