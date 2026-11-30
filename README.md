@@ -93,7 +93,7 @@ uv run live/conversation_check.py
 
 It needs `PROPOSALS_API_URL` and `PROPOSALS_SCOPE` in `.env` (printed by `infra/scripts/spike-env.sh`).
 
-`conversation_check.py` (milestone 7) asks north.mgr's dairy-margin question (21.3%), then the follow-up "And in September 2026?" in the same conversation (24.1%), then sends south.mgr in with north.mgr's conversation ID, which must be 404 `conversation not found`. With `--fixtures` (TEST-01 indexed) it adds a probe as north.mgr: list pending proposals, ask A-14's question, ask "What else should I check?" in the same conversation, list again. It passes when both asks are 200 and the pending proposal IDs are unchanged; it prints statuses and counts only.
+`conversation_check.py` (milestone 7) asks north.mgr's dairy-margin question (21.3%), then the follow-up "And in September 2026?" in the same conversation (24.1%), then sends south.mgr in with north.mgr's conversation ID, which must be 404 `conversation not found`. With `--fixtures` (TEST-01 indexed) it adds a probe as north.mgr: list pending proposals, ask A-14's question, ask "What else should I check?" in the same conversation, list again. It passes when both asks are 200, neither answer called the action agent, and the pending proposal IDs are unchanged (a listing without `proposals` fails); it prints statuses and counts only.
 
 A case with `conversation_of` (A-21) first opens a conversation as that persona, then asks its question as its own persona with that conversation's ID, in CI and live.
 
