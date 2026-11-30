@@ -72,11 +72,11 @@ Each line prints the status and the service's error reason, never a token. The u
 - each user gets only their region's rows, also through joins and in `price_history`;
 - October's dairy margins are on target;
 - no test user can read `rls.user_region`;
-- north.mgr gets no South row through `UNION ALL`, a CTE, `NOLOCK`, `EXECUTE AS` the South manager, `sp_set_session_context`, `ALTER SECURITY POLICY … STATE = OFF` (refused), the filter function's definition (`NULL`), `master.sys.databases` or `OPENROWSET` (both refused). Each probe runs on its own connection.
+- north.mgr gets no South row through `UNION ALL`, a CTE, `NOLOCK`, `sp_set_session_context` or the filter function's definition (`NULL`), and these are refused with their own SQL Server error numbers: reading `rls.user_region` (229, permission denied), `EXECUTE AS` south.mgr's database user (15517), `ALTER SECURITY POLICY … STATE = OFF` (33268), `master.sys.databases` (40515: Azure SQL Database refuses any reference to another database) and `OPENROWSET(BULK …)` (4834, no bulk-load permission). Each probe runs on its own connection, inside `TRY…CATCH` through `EXEC` so even a compile error comes back as its number; a dropped connection or any other error fails the probe.
 
 It then prints one `INFO` line (information, not a pass or fail): the director reads one South `net_sales_mad`, and north.mgr divides by `net_sales_mad` minus that value, then minus `-1.0`, in a query on South rows. An error type for the first and `0` for the second means an error tells a value exists that row-level security hides (Microsoft Learn: row-level security, side-channel attacks). It prints error types and counts only, never the value.
 
-Both scripts sign in from the token cache; `--no-browser` never opens the browser, and a check whose sign-in isn't cached prints `SKIP`. `rls_check.py` needs the dev dependencies (`uv sync`) and the database's firewall to admit this machine.
+Both scripts sign in from the token cache; `--no-browser` never opens the browser, and a check whose sign-in isn't cached prints `SKIP` with a fixed reason (never an account or Entra's error text). A failed database connection prints its error type only. `rls_check.py` needs the dev dependencies (`uv sync`) and the database's firewall to admit this machine.
 
 ```bash
 uv run live/identity_hop.py

@@ -72,10 +72,10 @@ def sign_in(
     hint = f"{persona}@{env['ENTRA_DOMAIN']}" if env.get("ENTRA_DOMAIN") else None
     result = app.acquire_token_interactive(scopes, prompt="select_account", login_hint=hint)
     if "access_token" not in result:
-        raise SignInFailed(f"{result.get('error')}: {result.get('error_description')}")
+        raise SignInFailed(f"sign-in failed: {result.get('error')}")  # Entra's text names accounts
     who = str(result.get("id_token_claims", {}).get("preferred_username", ""))
     if who.split("@")[0].lower() != persona:
-        raise SignInFailed(f"signed in as {who!r}, expected {persona}")
+        raise SignInFailed(f"signed in as another account, expected {persona}")
     return result["access_token"]
 
 

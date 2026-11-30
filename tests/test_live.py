@@ -46,6 +46,29 @@ def test_signing_in_as_someone_else_is_refused(monkeypatch):
         live.sign_in(ENV, "north.mgr")
 
 
+@pytest.mark.parametrize(
+    ("result", "message"),
+    [
+        (
+            {"access_token": "wrong", "id_token_claims": {"preferred_username": "me@x.example"}},
+            "signed in as another account, expected north.mgr",
+        ),
+        (
+            {"error": "access_denied", "error_description": "AADSTS50105: me@x.example, trace"},
+            "sign-in failed: access_denied",
+        ),
+    ],
+)
+def test_a_failed_sign_in_names_no_account(monkeypatch, result, message):
+    """Scripts print SignInFailed on SKIP lines: its text is fixed, never a UPN or Entra's
+    description."""
+    app = FakeApp([], result)
+    monkeypatch.setattr(live, "client", lambda env, client_id=None: app)
+    with pytest.raises(live.SignInFailed) as failed:
+        live.sign_in(ENV, "north.mgr")
+    assert str(failed.value) == message
+
+
 def test_a_dropped_connection_fails_the_case_instead_of_the_run(monkeypatch):
     def drop(*args, **kwargs):
         raise live.httpx.RemoteProtocolError("Server disconnected without sending a response.")

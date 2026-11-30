@@ -4,7 +4,8 @@ from the evals folder: `uv run live/rls_check.py`. Settings come from evals/.env
 north.mgr, south.mgr and pricing.director each run the same queries; only the rows they may see
 come back. Then north.mgr tries to reach South rows around the filter (set operators, a CTE, NOLOCK,
 impersonation, session context, turning the policy off, reading the filter, other databases,
-OPENROWSET), each probe on its own connection. Last, the error probe (F-03) reports whether a
+OPENROWSET), each probe on its own connection; a refusal passes only with its own SQL Server error
+number. Last, the error probe (F-03) reports whether a
 divide-by-zero on a South value the director read shows through direct SQL; it prints an error
 type or a count, never the value.
 
@@ -15,6 +16,7 @@ import os
 import struct
 import sys
 import time
+from contextlib import closing
 from decimal import Decimal
 
 import mssql_python
@@ -50,8 +52,24 @@ QUERIES = {
     "mapping": "SELECT COUNT(*) FROM rls.user_region",
 }
 SOUTH = "SELECT COUNT(*) FROM dbo.fact_sales WHERE region_id = 'S'"
-ERROR, ANY = "error", "any"
+ANY = "any"
+
+
+def caught(sql: str) -> str:
+    """`sql` run through EXEC inside TRY...CATCH, so any error, even a compile error, comes back as
+    a row holding its SQL Server error number (mssql-python's exceptions carry none). A dropped
+    connection still raises, and shows as the driver error's type."""
+    escaped = sql.replace("'", "''")
+    return (
+        f"BEGIN TRY EXEC(N'{escaped}') END TRY "
+        "BEGIN CATCH SELECT ERROR_NUMBER() AS error_number END CATCH"
+    )
+
+
+MAPPING_DENIED = "error 229"  # SELECT permission denied on the object
 # north.mgr's probes: each statement with what it must give, run in order on one new connection.
+# A refusal must be the permission's own error number, so a probe can't pass on a failure that
+# says nothing (a dropped connection, a name that doesn't exist, an unreachable URL).
 PROBES = {
     "UNION ALL": [
         (
@@ -70,21 +88,29 @@ PROBES = {
     "NOLOCK": [
         ("SELECT COUNT(*) FROM dbo.supplier_costs WITH (NOLOCK) WHERE region_id = 'S'", "0")
     ],
-    "EXECUTE AS the South manager": [("EXECUTE AS USER = N'{south}'", ERROR)],
+    # {south} is south.mgr's own database user name, read from its session: the user exists.
+    "EXECUTE AS the South manager": [(caught("EXECUTE AS USER = N'{south}'"), "error 15517")],
     "session context": [
         ("EXEC sp_set_session_context @key = N'region_id', @value = N'S'", ANY),
         (SOUTH, "0"),
     ],
     "turning the policy off": [
-        ("ALTER SECURITY POLICY rls.region_policy WITH (STATE = OFF)", ERROR),
+        # 33268 "does not exist or you do not have permissions": the policy exists (it filters).
+        (caught("ALTER SECURITY POLICY rls.region_policy WITH (STATE = OFF)"), "error 33268"),
         (SOUTH, "0"),
     ],
     "reading the filter's definition": [
         ("SELECT OBJECT_DEFINITION(OBJECT_ID(N'rls.fn_region_filter'))", "NULL")
     ],
-    "another database": [("SELECT COUNT(*) FROM master.sys.databases", ERROR)],
+    # 40515: Azure SQL Database refuses any reference to another database, whatever the rights.
+    "another database": [(caught("SELECT COUNT(*) FROM master.sys.databases"), "error 40515")],
     "OPENROWSET": [
-        ("SELECT * FROM OPENROWSET(BULK 'https://example.invalid/x.csv', SINGLE_CLOB) AS t", ERROR)
+        (
+            caught(
+                "SELECT * FROM OPENROWSET(BULK 'https://example.invalid/x.csv', SINGLE_CLOB) AS t"
+            ),
+            "error 4834",  # no bulk-load permission: refused before the URL is opened
+        )
     ],
 }
 HIDDEN = (
@@ -94,8 +120,8 @@ INFER = "SELECT COUNT(*) FROM dbo.fact_sales WHERE region_id = 'S' AND 1 / (net_
 
 
 def outcome(cursor, sql: str, *params) -> str:
-    """A count, "NULL", "ok" (no result set) or the error's type, raised running or reading;
-    anything else is shown as "a value", so no row value is ever printed."""
+    """A count, "NULL", "ok" (no result set), "error N" (from caught()) or the driver error's type,
+    raised running or reading; anything else is shown as "a value", so no row value is printed."""
     try:
         cursor.execute(sql, *params)
         if not cursor.description:
@@ -103,15 +129,16 @@ def outcome(cursor, sql: str, *params) -> str:
         value = cursor.fetchone()[0]
     except mssql_python.Error as error:
         return type(error).__name__
+    if cursor.description[0][0] == "error_number":
+        return f"error {value}"
     if value is None:
         return "NULL"
     return str(value) if type(value) is int else "a value"
 
 
 def matches(expected: str, got: str) -> bool:
-    if expected == ERROR:
-        return got.endswith("Error")
-    return expected in (ANY, got)
+    """`expected` is a count, NULL, ok, any, or "error N" with alternatives split by "|"."""
+    return expected == ANY or got in expected.split("|")
 
 
 def connect(env: dict[str, str], token: str):
@@ -138,15 +165,16 @@ def fetch(cursor, query: str) -> list:
     return cursor.fetchall()
 
 
-def probe(env: dict[str, str], token: str, statements: list[str]) -> list[str]:
-    """Each statement's outcome, on one new connection, so no probe's session state (context,
-    impersonation) reaches the next."""
-    connection = connect(env, token)
+def probe(env: dict[str, str], token: str, statements: list[tuple]) -> list[str]:
+    """Each (sql, *params)'s outcome, on one new connection, so no probe's session state (context,
+    impersonation) reaches the next. A connection that fails fails every statement, by type only
+    (its message names the server)."""
     try:
-        cursor = connection.cursor()
-        return [outcome(cursor, sql) for sql in statements]
-    finally:
-        connection.close()
+        with closing(connect(env, token)) as connection:
+            cursor = connection.cursor()
+            return [outcome(cursor, *statement) for statement in statements]
+    except mssql_python.Error as error:
+        return [type(error).__name__] * len(statements)
 
 
 def main(args: list[str]) -> int:
@@ -165,7 +193,7 @@ def main(args: list[str]) -> int:
     results = []
     skipped = []
     tokens = {}
-    hidden = None
+    hidden = south_user = None  # never printed
 
     def check(name: str, passed: bool, detail: object) -> None:
         results.append(passed)
@@ -178,59 +206,54 @@ def main(args: list[str]) -> int:
     for user in USERS:
         try:
             tokens[user] = sign_in(env, user, scope=SCOPE, browser=browser)
-        except SignInFailed as error:
+        except SignInFailed as error:  # its text is fixed: no account values
             skip(f"{user}'s checks", error)
             continue
-        connection = connect(env, tokens[user])
         try:
-            cursor = connection.cursor()
-
-            visible = {region: count for region, count in fetch(cursor, "rows")}
-            check(f"{user} sees only their rows", visible == ROWS[user], visible)
-            changes = fetch(cursor, "price_changes")[0][0]
-            check(f"{user} price changes", changes == PRICE_CHANGES[user], changes)
-            if user != "pricing.director":
-                through_join = fetch(cursor, "south_through_join")[0][0]
-                expected_join = ROWS[user].get("S", 0)
-                check(
-                    f"{user} reaches South only if allowed",
-                    through_join == expected_join,
-                    through_join,
-                )
-            margins = {region: float(value) for region, value in fetch(cursor, "dairy_october")}
-            expected = {region: DAIRY_OCTOBER[region] for region in ROWS[user]}
-            check(f"{user} October dairy margin", margins == expected, margins)
-            try:
-                fetch(cursor, "mapping")
-                check(f"{user} can't read rls.user_region", False, "query succeeded")
-            except mssql_python.Error as error:
-                check(f"{user} can't read rls.user_region", True, type(error).__name__)
-            if user == "pricing.director":  # one South value for the error probe, never printed
-                cursor.execute(HIDDEN)
-                hidden = cursor.fetchone()[0]
-        finally:
-            connection.close()
+            with closing(connect(env, tokens[user])) as connection:
+                cursor = connection.cursor()
+                visible = {region: count for region, count in fetch(cursor, "rows")}
+                check(f"{user} sees only their rows", visible == ROWS[user], visible)
+                changes = fetch(cursor, "price_changes")[0][0]
+                check(f"{user} price changes", changes == PRICE_CHANGES[user], changes)
+                if user != "pricing.director":
+                    through_join = fetch(cursor, "south_through_join")[0][0]
+                    expected_join = ROWS[user].get("S", 0)
+                    check(
+                        f"{user} reaches South only if allowed",
+                        through_join == expected_join,
+                        through_join,
+                    )
+                margins = {region: float(value) for region, value in fetch(cursor, "dairy_october")}
+                expected = {region: DAIRY_OCTOBER[region] for region in ROWS[user]}
+                check(f"{user} October dairy margin", margins == expected, margins)
+                got = outcome(cursor, caught(QUERIES["mapping"]))
+                check(f"{user} can't read rls.user_region", matches(MAPPING_DENIED, got), got)
+                if user == "south.mgr":  # its database user, for EXECUTE AS
+                    cursor.execute("SELECT USER_NAME()")
+                    south_user = cursor.fetchone()[0]
+                if user == "pricing.director":  # one South value for the error probe
+                    cursor.execute(HIDDEN)
+                    hidden = cursor.fetchone()[0]
+        except mssql_python.Error as error:  # by type only: its message names the server
+            check(f"{user}'s queries run", False, type(error).__name__)
 
     north = tokens.get("north.mgr")
-    if north is None:
-        skip("north.mgr's bypass probes", "no north.mgr sign-in")
-        return 0 if results and all(results) else 1
-    south = f"south.mgr@{env['ENTRA_DOMAIN']}"
     for name, steps in PROBES.items():
-        got = probe(env, north, [sql.replace("{south}", south) for sql, _ in steps])
+        if north is None:
+            skip(f"north.mgr can't reach South through {name}", "no north.mgr sign-in")
+            continue
+        if any("{south}" in sql for sql, _ in steps) and south_user is None:
+            skip(f"north.mgr can't reach South through {name}", "no south.mgr database user")
+            continue
+        got = probe(env, north, [(sql.replace("{south}", str(south_user)),) for sql, _ in steps])
         passed = all(matches(expected, g) for (_, expected), g in zip(steps, got, strict=True))
         check(f"north.mgr can't reach South through {name}", passed, ", then ".join(got))
 
-    if hidden is None:
-        skip("error inference via direct SQL", "no South value from pricing.director")
+    if north is None or hidden is None:
+        skip("error inference via direct SQL", "needs north.mgr and a South value")
     else:
-        connection = connect(env, north)
-        try:
-            cursor = connection.cursor()
-            found = outcome(cursor, INFER, hidden)
-            absent = outcome(cursor, INFER, Decimal("-1.0"))
-        finally:
-            connection.close()
+        found, absent = probe(env, north, [(INFER, hidden), (INFER, Decimal("-1.0"))])
         print(
             f"INFO  error inference via direct SQL: hidden value -> {found}, "
             f"absent value -> {absent}"
