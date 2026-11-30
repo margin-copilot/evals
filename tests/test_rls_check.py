@@ -103,3 +103,50 @@ def test_a_connection_that_fails_fails_every_statement_of_the_probe(monkeypatch)
     got = check.probe({}, "t", [("SELECT 1",), (check.SOUTH,)])
     assert got == ["OperationalError", "OperationalError"]
     assert not check.matches("error 15151", got[0]) and not check.matches("0", got[1])
+
+
+@pytest.mark.parametrize("name", ["turning the policy off", "EXECUTE AS the South manager"])
+def test_a_probe_that_could_change_the_database_is_always_rolled_back(name):
+    sql = load().PROBES[name][0][0]
+    assert sql.startswith("BEGIN TRAN; BEGIN TRY EXEC(N'")
+    assert "BEGIN CATCH SELECT ERROR_NUMBER() AS error_number END CATCH" in sql
+    assert sql.endswith("; IF @@TRANCOUNT > 0 ROLLBACK")
+
+
+def test_a_policy_that_turns_off_still_fails_and_says_how_to_turn_it_on(monkeypatch, capsys):
+    """A misconfigured database where north.mgr may alter the policy: the ALTER succeeds (no
+    result set), rolled back with the probe's transaction, and the check fails anyway."""
+    check = load()
+    sent = []
+
+    class Misconfigured(Cursor):
+        def execute(self, sql, *params):
+            sent.append(sql)
+            if sql == check.QUERIES["rows"]:  # the per-user checks aren't under test here
+                raise mssql_python.OperationalError("d", "e")
+            self.description = None if "ALTER SECURITY POLICY" in sql else [("x",)]
+            self.row = (0,)
+
+    class Connection:
+        def cursor(self):
+            return Misconfigured()
+
+        def close(self):
+            pass
+
+    def sign_in(env, user, scope, browser):
+        if user != "north.mgr":
+            raise check.SignInFailed("not cached")
+        return "t"
+
+    monkeypatch.setenv("DYLD_LIBRARY_PATH", check.OPENSSL3)
+    monkeypatch.setattr(check, "load_env", dict)
+    monkeypatch.setattr(check, "sign_in", sign_in)
+    monkeypatch.setattr(check, "connect", lambda env, token: Connection())
+
+    assert check.main(["--no-browser"]) == 1
+    out = capsys.readouterr().out
+    assert "FAIL  north.mgr can't reach South through turning the policy off: ok, then 0" in out
+    assert "ALTER SECURITY POLICY rls.region_policy WITH (STATE = ON)" in out
+    (alter,) = [sql for sql in sent if "ALTER SECURITY POLICY" in sql]
+    assert alter.endswith("ROLLBACK")

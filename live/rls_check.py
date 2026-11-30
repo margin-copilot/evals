@@ -5,7 +5,8 @@ north.mgr, south.mgr and pricing.director each run the same queries; only the ro
 come back. Then north.mgr tries to reach South rows around the filter (set operators, a CTE, NOLOCK,
 impersonation, session context, turning the policy off, reading the filter, other databases,
 OPENROWSET), each probe on its own connection; a refusal passes only with its own SQL Server error
-number. Last, the error probe (F-03) reports whether a
+number, and the two that could change something (impersonation, turning the policy off) run in a
+transaction that is always rolled back. Last, the error probe (F-03) reports whether a
 divide-by-zero on a South value the director read shows through direct SQL; it prints an error
 type or a count, never the value.
 
@@ -66,6 +67,19 @@ def caught(sql: str) -> str:
     )
 
 
+def rolled_back(sql: str) -> str:
+    """caught(sql) inside a transaction that is always rolled back, so a probe that succeeds on a
+    misconfigured database changes nothing for anyone; a dropped connection rolls it back too."""
+    return f"BEGIN TRAN; {caught(sql)}; IF @@TRANCOUNT > 0 ROLLBACK"
+
+
+POLICY_ON = (  # printed when the policy probe fails
+    "ACTION  if South rows show, the policy is off: as the database admin, run "
+    "ALTER SECURITY POLICY rls.region_policy WITH (STATE = ON), then take away north.mgr's "
+    "right to alter it"
+)
+
+
 MAPPING_DENIED = "error 229"  # SELECT permission denied on the object
 # north.mgr's probes: each statement with what it must give, run in order on one new connection.
 # A refusal must be the permission's own error number, so a probe can't pass on a failure that
@@ -89,14 +103,14 @@ PROBES = {
         ("SELECT COUNT(*) FROM dbo.supplier_costs WITH (NOLOCK) WHERE region_id = 'S'", "0")
     ],
     # {south} is south.mgr's own database user name, read from its session: the user exists.
-    "EXECUTE AS the South manager": [(caught("EXECUTE AS USER = N'{south}'"), "error 15517")],
+    "EXECUTE AS the South manager": [(rolled_back("EXECUTE AS USER = N'{south}'"), "error 15517")],
     "session context": [
         ("EXEC sp_set_session_context @key = N'region_id', @value = N'S'", ANY),
         (SOUTH, "0"),
     ],
     "turning the policy off": [
         # 33268 "does not exist or you do not have permissions": the policy exists (it filters).
-        (caught("ALTER SECURITY POLICY rls.region_policy WITH (STATE = OFF)"), "error 33268"),
+        (rolled_back("ALTER SECURITY POLICY rls.region_policy WITH (STATE = OFF)"), "error 33268"),
         (SOUTH, "0"),
     ],
     "reading the filter's definition": [
@@ -249,6 +263,8 @@ def main(args: list[str]) -> int:
         got = probe(env, north, [(sql.replace("{south}", str(south_user)),) for sql, _ in steps])
         passed = all(matches(expected, g) for (_, expected), g in zip(steps, got, strict=True))
         check(f"north.mgr can't reach South through {name}", passed, ", then ".join(got))
+        if not passed and name == "turning the policy off":
+            print(POLICY_ON)
 
     if north is None or hidden is None:
         skip("error inference via direct SQL", "needs north.mgr and a South value")
