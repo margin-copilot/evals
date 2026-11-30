@@ -20,7 +20,7 @@ margin-copilot-shared = { git = "https://github.com/margin-copilot/shared", tag 
 orchestrator = { git = "https://github.com/margin-copilot/orchestrator", tag = "v0.10.2" }
 
 [dependency-groups]
-dev = ["pytest==9.2.0", "pytest-asyncio==1.4.1", "ruff==0.17.3"]
+dev = ["mssql-python==1.17.0", "pytest==9.2.0", "pytest-asyncio==1.4.1", "ruff==0.17.3"]
 
 [build-system]
 requires = ["uv_build>=0.13.6,<0.14"]

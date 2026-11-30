@@ -60,16 +60,23 @@ uv run live/run_cases.py --stream         # the same cases on the streamed path 
 
 The live runner retries a request twice (after 3 s and 6 s) only when the TCP connection never opened (`ConnectTimeout`, `ConnectError`). Nothing was sent then, so no turn runs twice and no answer is judged that wasn't given; a read timeout or any error after sending is never retried.
 
-`identity_hop.py` (milestone 1) checks four things:
-- A signed-in test user's question crosses the orchestrator → data-agent A2A hop.
-- A token from an app that isn't on the allow-list gets 403.
-- A locally signed token gets 401.
-- The data-agent can't be reached from the internet.
+`identity_hop.py` (milestones 1 and 11) signs in as north.mgr and checks that:
+- north.mgr's dairy-margin question crosses the orchestrator's hop (200, 21.3%);
+- the orchestrator refuses a token from an app that isn't on its allow-list (403 `calling app not allowed`), a proposals-api token at `/chat` and at `/warm` (401), a real token with a changed payload (401 `InvalidSignatureError`), the same token unsigned with `alg: none` (401 `InvalidAlgorithmError`) and a token from another tenant's issuer (401 `wrong issuer`);
+- proposals-api refuses an orchestrator token (401 `InvalidAudienceError`), the CLI app at `/drafts` and `/rules/check` (403 `calling app not allowed`) and a changed token (401);
+- the data agent's card and tools can't be reached from the internet.
 
-`rls_check.py` (milestone 3) signs in as north.mgr, south.mgr and pricing.director and runs the same SQL against the Azure SQL database for each. It checks that:
+Each line prints the status and the service's error reason, never a token. The unlisted app shares the token cache, so its sign-in opens the browser only the first time. A run sends ten refused requests (five 401s and one 403 to the orchestrator, two 401s and two 403s to proposals-api); the infra repo's security-signals alert fires on ten of one status at one service within 30 minutes, so a second run within 30 minutes sets it off. Expired tokens and tokens without the scope can't be made on demand: the `shared` tests and each route's unit tests cover them.
+
+`rls_check.py` (milestones 3 and 11) connects to the Azure SQL database from this machine as north.mgr, south.mgr and pricing.director, with each user's own token, and runs the same SQL for each. It checks that:
 - each user gets only their region's rows, also through joins and in `price_history`;
 - October's dairy margins are on target;
-- no test user can read `rls.user_region`.
+- no test user can read `rls.user_region`;
+- north.mgr gets no South row through `UNION ALL`, a CTE, `NOLOCK`, `EXECUTE AS` the South manager, `sp_set_session_context`, `ALTER SECURITY POLICY … STATE = OFF` (refused), the filter function's definition (`NULL`), `master.sys.databases` or `OPENROWSET` (both refused). Each probe runs on its own connection.
+
+It then prints one `INFO` line (information, not a pass or fail): the director reads one South `net_sales_mad`, and north.mgr divides by `net_sales_mad` minus that value, then minus `-1.0`, in a query on South rows. An error type for the first and `0` for the second means an error tells a value exists that row-level security hides (Microsoft Learn: row-level security, side-channel attacks). It prints error types and counts only, never the value.
+
+Both scripts sign in from the token cache; `--no-browser` never opens the browser, and a check whose sign-in isn't cached prints `SKIP`. `rls_check.py` needs the dev dependencies (`uv sync`) and the database's firewall to admit this machine.
 
 ```bash
 uv run live/identity_hop.py

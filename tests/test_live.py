@@ -25,7 +25,7 @@ class FakeApp:
 
 def test_a_remembered_persona_signs_in_silently(monkeypatch):
     app = FakeApp([{"username": "south.mgr@x.example"}, {"username": "north.mgr@x.example"}])
-    monkeypatch.setattr(live, "client", lambda env: app)
+    monkeypatch.setattr(live, "client", lambda env, client_id=None: app)
     assert live.sign_in(ENV, "north.mgr") == "silent for north.mgr@x.example"
     assert not app.opened_browser
 
@@ -33,7 +33,7 @@ def test_a_remembered_persona_signs_in_silently(monkeypatch):
 def test_a_new_persona_opens_the_browser(monkeypatch):
     claims = {"preferred_username": "north.mgr@x.example"}
     app = FakeApp([], {"access_token": "fresh", "id_token_claims": claims})
-    monkeypatch.setattr(live, "client", lambda env: app)
+    monkeypatch.setattr(live, "client", lambda env, client_id=None: app)
     assert live.sign_in(ENV, "north.mgr") == "fresh"
     assert app.opened_browser
 
@@ -41,7 +41,7 @@ def test_a_new_persona_opens_the_browser(monkeypatch):
 def test_signing_in_as_someone_else_is_refused(monkeypatch):
     claims = {"preferred_username": "south.mgr@x.example"}
     app = FakeApp([], {"access_token": "wrong", "id_token_claims": claims})
-    monkeypatch.setattr(live, "client", lambda env: app)
+    monkeypatch.setattr(live, "client", lambda env, client_id=None: app)
     with pytest.raises(live.SignInFailed, match="expected north.mgr"):
         live.sign_in(ENV, "north.mgr")
 
@@ -65,10 +65,41 @@ def test_sign_in_asks_for_the_scope_given(monkeypatch):
         return original(scopes, account)
 
     app.acquire_token_silent = silent
-    monkeypatch.setattr(live, "client", lambda env: app)
+    monkeypatch.setattr(live, "client", lambda env, client_id=None: app)
     live.sign_in(ENV, "north.mgr")
     live.sign_in(ENV, "north.mgr", scope="api://p/access_as_user")
     assert asked == [["api://o/access_as_user"], ["api://p/access_as_user"]]
+
+
+def test_sign_in_uses_the_client_given(monkeypatch):
+    built = []
+
+    class Public:
+        def __init__(self, client_id, authority, token_cache):
+            built.append(client_id)
+
+    monkeypatch.setattr(live.msal, "PublicClientApplication", Public)
+    monkeypatch.setattr(live, "PersistedTokenCache", lambda persistence: None)
+    monkeypatch.setattr(live, "build_encrypted_persistence", lambda path: None)
+    live.client(ENV)
+    live.client(ENV, client_id="unlisted")
+    assert built == ["c", "unlisted"]
+
+    app = FakeApp([{"username": "north.mgr@x.example"}])
+    asked = []
+    monkeypatch.setattr(live, "client", lambda env, client_id=None: asked.append(client_id) or app)
+    live.sign_in(ENV, "north.mgr")
+    live.sign_in(ENV, "north.mgr", client_id="unlisted")
+    assert asked == [None, "unlisted"]
+
+
+def test_without_the_browser_a_new_sign_in_fails_instead_of_opening_it(monkeypatch):
+    app = FakeApp([{"username": "north.mgr@x.example"}])
+    app.acquire_token_silent = lambda scopes, account: None  # nothing cached for this client
+    monkeypatch.setattr(live, "client", lambda env, client_id=None: app)
+    with pytest.raises(live.SignInFailed, match="needs a first browser sign-in"):
+        live.sign_in(ENV, "north.mgr", browser=False)
+    assert not app.opened_browser
 
 
 def test_sse_events_reads_split_and_commented_streams():

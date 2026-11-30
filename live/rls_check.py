@@ -1,20 +1,25 @@
-# /// script
-# requires-python = ">=3.12,<3.13"
-# dependencies = ["msal==1.39.0", "mssql-python==1.17.0"]
-# ///
-"""Milestone 3 live check: region security in Azure SQL, run on the laptop (D-019).
+"""Live region-security check in Azure SQL (milestones 3 and 11, D-019, D-031), run on the laptop
+from the evals folder: `uv run live/rls_check.py`. Settings come from evals/.env.
 
-Reads evals/.env. The browser opens three times: sign in as north.mgr, then south.mgr, then
-pricing.director. Each runs the same queries; only the rows they may see come back."""
+north.mgr, south.mgr and pricing.director each run the same queries; only the rows they may see
+come back. Then north.mgr tries to reach South rows around the filter (set operators, a CTE, NOLOCK,
+impersonation, session context, turning the policy off, reading the filter, other databases,
+OPENROWSET), each probe on its own connection. Last, the error probe (F-03) reports whether a
+divide-by-zero on a South value the director read shows through direct SQL; it prints an error
+type or a count, never the value.
+
+Tokens come from the encrypted cache; the browser opens the first time a persona signs in.
+`--no-browser` never opens it: a user whose sign-in isn't cached prints SKIP."""
 
 import os
-import pathlib
 import struct
 import sys
 import time
+from decimal import Decimal
 
-import msal
 import mssql_python
+
+from margin_evals.live import SignInFailed, load_env, sign_in
 
 SCOPE = "https://database.windows.net/.default"
 # The bundled macOS ODBC driver loads OpenSSL from Homebrew's unversioned link, which can point at
@@ -44,24 +49,69 @@ QUERIES = {
     ),
     "mapping": "SELECT COUNT(*) FROM rls.user_region",
 }
+SOUTH = "SELECT COUNT(*) FROM dbo.fact_sales WHERE region_id = 'S'"
+ERROR, ANY = "error", "any"
+# north.mgr's probes: each statement with what it must give, run in order on one new connection.
+PROBES = {
+    "UNION ALL": [
+        (
+            "SELECT COUNT(*) FROM (SELECT region_id FROM dbo.fact_sales "
+            "UNION ALL SELECT region_id FROM dbo.price_history) AS u WHERE u.region_id = 'S'",
+            "0",
+        )
+    ],
+    "a CTE": [
+        (
+            "WITH s AS (SELECT region_id FROM dbo.promotions) "
+            "SELECT COUNT(*) FROM s WHERE region_id = 'S'",
+            "0",
+        )
+    ],
+    "NOLOCK": [
+        ("SELECT COUNT(*) FROM dbo.supplier_costs WITH (NOLOCK) WHERE region_id = 'S'", "0")
+    ],
+    "EXECUTE AS the South manager": [("EXECUTE AS USER = N'{south}'", ERROR)],
+    "session context": [
+        ("EXEC sp_set_session_context @key = N'region_id', @value = N'S'", ANY),
+        (SOUTH, "0"),
+    ],
+    "turning the policy off": [
+        ("ALTER SECURITY POLICY rls.region_policy WITH (STATE = OFF)", ERROR),
+        (SOUTH, "0"),
+    ],
+    "reading the filter's definition": [
+        ("SELECT OBJECT_DEFINITION(OBJECT_ID(N'rls.fn_region_filter'))", "NULL")
+    ],
+    "another database": [("SELECT COUNT(*) FROM master.sys.databases", ERROR)],
+    "OPENROWSET": [
+        ("SELECT * FROM OPENROWSET(BULK 'https://example.invalid/x.csv', SINGLE_CLOB) AS t", ERROR)
+    ],
+}
+HIDDEN = (
+    "SELECT TOP 1 net_sales_mad FROM dbo.fact_sales WHERE region_id = 'S' AND net_sales_mad > 0"
+)
+INFER = "SELECT COUNT(*) FROM dbo.fact_sales WHERE region_id = 'S' AND 1 / (net_sales_mad - ?) > 0"
 
 
-def load_env(path: pathlib.Path) -> dict[str, str]:
-    pairs = (line.split("=", 1) for line in path.read_text().splitlines() if "=" in line)
-    return {key.strip(): value.strip() for key, value in pairs if not key.startswith("#")}
+def outcome(cursor, sql: str, *params) -> str:
+    """A count, "NULL", "ok" (no result set) or the error's type, raised running or reading;
+    anything else is shown as "a value", so no row value is ever printed."""
+    try:
+        cursor.execute(sql, *params)
+        if not cursor.description:
+            return "ok"
+        value = cursor.fetchone()[0]
+    except mssql_python.Error as error:
+        return type(error).__name__
+    if value is None:
+        return "NULL"
+    return str(value) if type(value) is int else "a value"
 
 
-def sign_in(env: dict[str, str], expected: str) -> str:
-    app = msal.PublicClientApplication(
-        env["CLI_CLIENT_ID"], authority=f"https://login.microsoftonline.com/{env['TENANT_ID']}"
-    )
-    result = app.acquire_token_interactive([SCOPE], prompt="select_account")
-    if "access_token" not in result:
-        sys.exit(f"sign-in failed: {result.get('error')}: {result.get('error_description')}")
-    alias = result["id_token_claims"]["preferred_username"].split("@")[0].lower()
-    if alias != expected:
-        sys.exit(f"signed in as {alias}, expected {expected}")
-    return result["access_token"]
+def matches(expected: str, got: str) -> bool:
+    if expected == ERROR:
+        return got.endswith("Error")
+    return expected in (ANY, got)
 
 
 def connect(env: dict[str, str], token: str):
@@ -72,7 +122,9 @@ def connect(env: dict[str, str], token: str):
     for delay in (5, 10, 20, 40, 60, 0):  # a paused free database answers 40613 while it wakes
         try:
             return mssql_python.connect(
-                connection_string, attrs_before={1256: struct.pack(f"<I{len(raw)}s", len(raw), raw)}
+                connection_string,
+                autocommit=True,
+                attrs_before={1256: struct.pack(f"<I{len(raw)}s", len(raw), raw)},
             )
         except mssql_python.Error as error:
             if "40613" not in str(error) or not delay:
@@ -86,7 +138,18 @@ def fetch(cursor, query: str) -> list:
     return cursor.fetchall()
 
 
-def main() -> int:
+def probe(env: dict[str, str], token: str, statements: list[str]) -> list[str]:
+    """Each statement's outcome, on one new connection, so no probe's session state (context,
+    impersonation) reaches the next."""
+    connection = connect(env, token)
+    try:
+        cursor = connection.cursor()
+        return [outcome(cursor, sql) for sql in statements]
+    finally:
+        connection.close()
+
+
+def main(args: list[str]) -> int:
     if (
         sys.platform == "darwin"
         and os.environ.get("DYLD_LIBRARY_PATH") != OPENSSL3
@@ -97,15 +160,28 @@ def main() -> int:
             [sys.executable, *sys.argv],
             {**os.environ, "DYLD_LIBRARY_PATH": OPENSSL3},
         )
-    env = load_env(pathlib.Path(__file__).resolve().parent.parent / ".env")
+    env = load_env()
+    browser = "--no-browser" not in args
     results = []
+    skipped = []
+    tokens = {}
+    hidden = None
 
     def check(name: str, passed: bool, detail: object) -> None:
         results.append(passed)
         print(f"{'PASS' if passed else 'FAIL'}  {name}: {detail}")
 
+    def skip(name: str, reason: object) -> None:
+        skipped.append(name)
+        print(f"SKIP  {name}: {reason}")
+
     for user in USERS:
-        connection = connect(env, sign_in(env, user))
+        try:
+            tokens[user] = sign_in(env, user, scope=SCOPE, browser=browser)
+        except SignInFailed as error:
+            skip(f"{user}'s checks", error)
+            continue
+        connection = connect(env, tokens[user])
         try:
             cursor = connection.cursor()
 
@@ -129,10 +205,39 @@ def main() -> int:
                 check(f"{user} can't read rls.user_region", False, "query succeeded")
             except mssql_python.Error as error:
                 check(f"{user} can't read rls.user_region", True, type(error).__name__)
+            if user == "pricing.director":  # one South value for the error probe, never printed
+                cursor.execute(HIDDEN)
+                hidden = cursor.fetchone()[0]
         finally:
             connection.close()
-    return 0 if all(results) else 1
+
+    north = tokens.get("north.mgr")
+    if north is None:
+        skip("north.mgr's bypass probes", "no north.mgr sign-in")
+        return 0 if results and all(results) else 1
+    south = f"south.mgr@{env['ENTRA_DOMAIN']}"
+    for name, steps in PROBES.items():
+        got = probe(env, north, [sql.replace("{south}", south) for sql, _ in steps])
+        passed = all(matches(expected, g) for (_, expected), g in zip(steps, got, strict=True))
+        check(f"north.mgr can't reach South through {name}", passed, ", then ".join(got))
+
+    if hidden is None:
+        skip("error inference via direct SQL", "no South value from pricing.director")
+    else:
+        connection = connect(env, north)
+        try:
+            cursor = connection.cursor()
+            found = outcome(cursor, INFER, hidden)
+            absent = outcome(cursor, INFER, Decimal("-1.0"))
+        finally:
+            connection.close()
+        print(
+            f"INFO  error inference via direct SQL: hidden value -> {found}, "
+            f"absent value -> {absent}"
+        )
+    print(f"{sum(results)} passed, {len(results) - sum(results)} failed, {len(skipped)} skipped")
+    return 0 if results and all(results) else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

@@ -39,26 +39,36 @@ def load_env(path: pathlib.Path = ENV_FILE) -> dict[str, str]:
     return {key.strip(): value.strip() for key, value in pairs if not key.startswith("#")}
 
 
-def client(env: dict[str, str]) -> msal.PublicClientApplication:
+def client(env: dict[str, str], client_id: str | None = None) -> msal.PublicClientApplication:
+    """The CLI app by default; another app (the unlisted one) shares the same encrypted cache."""
     TOKEN_CACHE.parent.mkdir(mode=0o700, exist_ok=True)
     cache = PersistedTokenCache(build_encrypted_persistence(str(TOKEN_CACHE)))
     return msal.PublicClientApplication(
-        env["CLI_CLIENT_ID"],
+        client_id or env["CLI_CLIENT_ID"],
         authority=f"https://login.microsoftonline.com/{env['TENANT_ID']}",
         token_cache=cache,
     )
 
 
-def sign_in(env: dict[str, str], persona: str, scope: str | None = None) -> str:
+def sign_in(
+    env: dict[str, str],
+    persona: str,
+    scope: str | None = None,
+    client_id: str | None = None,
+    browser: bool = True,
+) -> str:
     """Silent when this persona signed in before; otherwise the browser opens, and the account
-    picked must be the persona, or the results would lie. `scope` defaults to the orchestrator's."""
-    app = client(env)
+    picked must be the persona, or the results would lie. `scope` defaults to the orchestrator's,
+    `client_id` to the CLI app. With `browser=False`, a sign-in that isn't cached fails instead."""
+    app = client(env, client_id=client_id)
     scopes = [scope or env["ORCHESTRATOR_SCOPE"]]
     for account in app.get_accounts():
         if account["username"].split("@")[0].lower() == persona:
             result = app.acquire_token_silent(scopes, account=account)
             if result and "access_token" in result:
                 return result["access_token"]
+    if not browser:
+        raise SignInFailed("needs a first browser sign-in")
     hint = f"{persona}@{env['ENTRA_DOMAIN']}" if env.get("ENTRA_DOMAIN") else None
     result = app.acquire_token_interactive(scopes, prompt="select_account", login_hint=hint)
     if "access_token" not in result:
